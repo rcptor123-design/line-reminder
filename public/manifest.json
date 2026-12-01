@@ -1,0 +1,15 @@
+{
+  "name": "提醒筆記 · LINE 自動提醒",
+  "short_name": "提醒筆記",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAFAFA",
+  "theme_color": "#E53935",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

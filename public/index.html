@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#E53935" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="提醒筆記" />
+  <title>提醒筆記 · LINE 自動提醒</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <link rel="apple-touch-icon" href="/icon.png" />
+  <style>
+    :root {
+      --red-primary: #E53935;
+      --red-dark: #C62828;
+      --red-soft: #FFF5F5;
+      --bg-page: #FAFAFA;
+      --bg-card: #FFFFFF;
+      --text-main: #18181B;
+      --text-muted: #71717A;
+      --border-light: #E4E4E7;
+      --radius-lg: 20px;
+      --radius-md: 14px;
+      --radius-sm: 10px;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      background: var(--bg-page);
+      color: var(--text-main);
+      height: 100dvh;
+      display: flex;
+      justify-content: center;
+    }
+
+    .app-shell {
+      width: 100%;
+      max-width: 540px;
+      height: 100dvh;
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+      border-left: 1px solid var(--border-light);
+      border-right: 1px solid var(--border-light);
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* PIN 碼鎖定畫面 */
+    .lock-screen {
+      position: absolute;
+      inset: 0;
+      background: var(--bg-card);
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 24px;
+      text-align: center;
+    }
+
+    .lock-screen.hidden {
+      display: none;
+    }
+
+    .brand-icon-wrap {
+      width: 84px;
+      height: 84px;
+      border-radius: 22px;
+      background: var(--red-primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 12px 28px rgba(229, 57, 53, 0.22);
+      margin-bottom: 20px;
+      overflow: hidden;
+    }
+
+    .brand-icon-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .lock-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin: 0 0 6px;
+    }
+
+    .lock-subtitle {
+      font-size: 14px;
+      color: var(--text-muted);
+      margin: 0 0 24px;
+    }
+
+    .pin-form {
+      width: 100%;
+      max-width: 280px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .pin-input {
+      width: 100%;
+      padding: 13px 16px;
+      font-size: 18px;
+      letter-spacing: 0.25em;
+      text-align: center;
+      border: 1.5px solid var(--border-light);
+      border-radius: var(--radius-sm);
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    .pin-input:focus {
+      border-color: var(--red-primary);
+    }
+
+    .btn-primary {
+      background: var(--red-primary);
+      color: #FFFFFF;
+      border: none;
+      border-radius: var(--radius-sm);
+      padding: 13px 18px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s, transform 0.08s;
+    }
+
+    .btn-primary:hover {
+      background: var(--red-dark);
+    }
+
+    .btn-primary:active {
+      transform: scale(0.99);
+    }
+
+    .error-text {
+      color: var(--red-dark);
+      font-size: 13px;
+      min-height: 18px;
+      margin-top: 4px;
+    }
+
+    /* 頂部列 */
+    .topbar {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border-light);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(8px);
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .mini-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--red-primary);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .mini-icon img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .topbar-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .topbar-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin: 0;
+    }
+
+    .notebook-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--red-soft);
+      color: var(--red-dark);
+      border: 1px solid rgba(229, 57, 53, 0.22);
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.18s;
+    }
+
+    .notebook-btn:hover {
+      background: #FFE5E5;
+    }
+
+    /* 提醒狀態列（顯示待送出與已送出，7天後自動刪除） */
+    .status-strip {
+      padding: 10px 18px;
+      background: #FAFAFA;
+      border-bottom: 1px solid var(--border-light);
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .status-strip::-webkit-scrollbar {
+      display: none;
+    }
+
+    .reminder-chip {
+      flex-shrink: 0;
+      background: #FFFFFF;
+      border: 1px solid var(--border-light);
+      border-radius: var(--radius-sm);
+      padding: 7px 11px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .badge {
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .badge-pending {
+      background: #FEF3C7;
+      color: #92400E;
+    }
+
+    .badge-sent {
+      background: #DCFCE7;
+      color: #166534;
+    }
+
+    /* 聊天室區域 */
+    .chat-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 84%;
+    }
+
+    .msg-row.ai {
+      align-self: flex-start;
+    }
+
+    .msg-row.user {
+      align-self: flex-end;
+    }
+
+    .bubble {
+      padding: 12px 15px;
+      border-radius: var(--radius-md);
+      font-size: 14.5px;
+      line-height: 1.55;
+      white-space: pre-line;
+      word-break: break-word;
+    }
+
+    .msg-row.ai .bubble {
+      background: #F4F4F5;
+      color: var(--text-main);
+      border-bottom-left-radius: 4px;
+    }
+
+    .msg-row.user .bubble {
+      background: var(--red-primary);
+      color: #FFFFFF;
+      border-bottom-right-radius: 4px;
+    }
+
+    .confirm-box {
+      margin-top: 8px;
+      background: var(--red-soft);
+      border: 1px solid rgba(229, 57, 53, 0.25);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .confirm-btn {
+      background: var(--red-primary);
+      color: #FFFFFF;
+      border: none;
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .confirm-btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    /* 底部輸入列 */
+    .input-bar {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border-light);
+      background: #FFFFFF;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .chat-input {
+      flex: 1;
+      padding: 11px 14px;
+      border: 1.5px solid var(--border-light);
+      border-radius: 999px;
+      font-size: 14.5px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    .chat-input:focus {
+      border-color: var(--red-primary);
+    }
+
+    .send-btn {
+      background: var(--red-primary);
+      color: #FFFFFF;
+      border: none;
+      border-radius: 999px;
+      padding: 11px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .send-btn:disabled {
+      opacity: 0.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- PIN 碼鎖定畫面 -->
+    <section id="lockScreen" class="lock-screen">
+      <div class="brand-icon-wrap">
+        <img src="/icon.png" alt="提醒筆記圖示" onerror="this.style.display='none'" />
+      </div>
+      <h1 class="lock-title">提醒筆記</h1>
+      <p class="lock-subtitle">請輸入專屬 PIN 碼解鎖你的 LINE 自動提醒小幫手</p>
+      <form id="pinForm" class="pin-form">
+        <input
+          id="pinInput"
+          type="password"
+          inputmode="numeric"
+          class="pin-input"
+          placeholder="••••"
+          autocomplete="current-password"
+          required
+        />
+        <button type="submit" class="btn-primary">解鎖進入</button>
+        <div id="pinError" class="error-text"></div>
+      </form>
+    </section>
+
+    <!-- 頂部列 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="mini-icon">
+          <img src="/icon.png" alt="圖示" onerror="this.style.display='none'" />
+        </div>
+        <div>
+          <p class="topbar-title">提醒筆記</p>
+          <p class="topbar-sub">輸入「好」可結束本次對話</p>
+        </div>
+      </div>
+      <button id="notebookBtn" type="button" class="notebook-btn" title="點擊與 AI 打招呼">
+        <span>📓</span>
+        <span>筆記本</span>
+      </button>
+    </header>
+
+    <!-- 提醒狀態條（已送出滿 7 天會自動消失） -->
+    <div id="statusStrip" class="status-strip">
+      <span class="reminder-chip" style="color: var(--text-muted);">目前沒有排程中的提醒</span>
+    </div>
+
+    <!-- 聊天室 -->
+    <main id="chatArea" class="chat-area">
+      <div class="msg-row ai">
+        <div class="bubble">歡迎回來！你可以直接輸入想提醒的時間與內容，或點擊右上角的「筆記本」按鈕開始。</div>
+      </div>
+    </main>
+
+    <!-- 輸入列 -->
+    <form id="chatForm" class="input-bar">
+      <input
+        id="chatInput"
+        type="text"
+        class="chat-input"
+        placeholder="例如：下週三早上十點提醒我去繳信用卡卡費"
+        autocomplete="off"
+      />
+      <button id="sendBtn" type="submit" class="send-btn">送出</button>
+    </form>
+  </div>
+
+  <script>
+    const PIN_STORAGE_KEY = 'wang_reminder_pin';
+    let currentPin = sessionStorage.getItem(PIN_STORAGE_KEY) || '';
+
+    const lockScreen = document.getElementById('lockScreen');
+    const pinForm = document.getElementById('pinForm');
+    const pinInput = document.getElementById('pinInput');
+    const pinError = document.getElementById('pinError');
+    const notebookBtn = document.getElementById('notebookBtn');
+    const statusStrip = document.getElementById('statusStrip');
+    const chatArea = document.getElementById('chatArea');
+    const chatForm = document.getElementById('chatForm');
+    const chatInput = document.getElementById('chatInput');
+    const sendBtn = document.getElementById('sendBtn');
+
+    function appendMessage(role, text, proposal = null) {
+      const row = document.createElement('div');
+      row.className = `msg-row ${role}`;
+
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = text;
+      row.appendChild(bubble);
+
+      if (role === 'ai' && proposal) {
+        const box = document.createElement('div');
+        box.className = 'confirm-box';
+
+        const label = document.createElement('span');
+        label.style.fontSize = '12.5px';
+        label.style.color = '#7F1D1D';
+        label.textContent = '確認建立這筆提醒？';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'confirm-btn';
+        btn.textContent = '確認建立';
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          btn.textContent = '建立中...';
+          try {
+            const res = await fetch('/api/reminders', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-app-pin': currentPin
+              },
+              body: JSON.stringify(proposal)
+            });
+            const data = await res.json();
+            if (res.ok && data.ok) {
+              btn.textContent = '已建立 ✓';
+              appendMessage('ai', data.reply);
+              await refreshReminders();
+            } else {
+              btn.disabled = false;
+              btn.textContent = '重試';
+              appendMessage('ai', data.error || '建立提醒失敗，請再試一次。');
+            }
+          } catch {
+            btn.disabled = false;
+            btn.textContent = '重試';
+            appendMessage('ai', '網路連線異常，請稍後再試。');
+          }
+        });
+
+        box.appendChild(label);
+        box.appendChild(btn);
+        row.appendChild(box);
+      }
+
+      chatArea.appendChild(row);
+      chatArea.scrollTop = chatArea.scrollHeight;
+    }
+
+    function renderStatusStrip(reminders) {
+      statusStrip.innerHTML = '';
+      if (!reminders || reminders.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'reminder-chip';
+        empty.style.color = '#71717A';
+        empty.textContent = '目前沒有排程中的提醒（已送出滿 7 天會自動刪除）';
+        statusStrip.appendChild(empty);
+        return;
+      }
+
+      for (const item of reminders) {
+        const chip = document.createElement('div');
+        chip.className = 'reminder-chip';
+
+        const badge = document.createElement('span');
+        badge.className = `badge ${item.status === 'sent' ? 'badge-sent' : 'badge-pending'}`;
+        badge.textContent = item.status === 'sent' ? '已送出' : '待送出';
+
+        const text = document.createElement('span');
+        text.textContent = `${item.title}（${item.humanReadableTime}）`;
+
+        chip.appendChild(badge);
+        chip.appendChild(text);
+        statusStrip.appendChild(chip);
+      }
+    }
+
+    async function refreshReminders() {
+      if (!currentPin) return;
+      try {
+        const res = await fetch('/api/reminders', {
+          headers: { 'x-app-pin': currentPin }
+        });
+        if (res.status === 401) {
+          lockScreen.classList.remove('hidden');
+          return;
+        }
+        const data = await res.json();
+        renderStatusStrip(data.reminders || []);
+      } catch (err) {
+        console.error('更新提醒列表失敗:', err);
+      }
+    }
+
+    async function verifyPin(pin) {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin })
+      });
+      return res.ok;
+    }
+
+    pinForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      pinError.textContent = '';
+      const pin = pinInput.value.trim();
+      const ok = await verifyPin(pin);
+      if (ok) {
+        currentPin = pin;
+        sessionStorage.setItem(PIN_STORAGE_KEY, pin);
+        lockScreen.classList.add('hidden');
+        await refreshReminders();
+        chatInput.focus();
+      } else {
+        pinError.textContent = 'PIN 碼錯誤，請重新輸入。';
+      }
+    });
+
+    // 點擊筆記本按鈕，AI 主動打招呼
+    notebookBtn.addEventListener('click', () => {
+      appendMessage('ai', '嗨，Wang，有什麼我可以幫忙的？');
+      chatInput.focus();
+    });
+
+    chatForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const message = chatInput.value.trim();
+      if (!message) return;
+
+      appendMessage('user', message);
+      chatInput.value = '';
+      sendBtn.disabled = true;
+
+      try {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-app-pin': currentPin
+          },
+          body: JSON.stringify({
+            message,
+            nowIso: new Date().toISOString(),
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Taipei'
+          })
+        });
+
+        const data = await res.json();
+        appendMessage('ai', data.reply || '已收到你的訊息。', data.proposal || null);
+      } catch {
+        appendMessage('ai', '目前無法連線到伺服器，請稍後再試。');
+      } finally {
+        sendBtn.disabled = false;
+        chatInput.focus();
+      }
+    });
+
+    // 畫面自動刷新狀態（每 30 秒檢查一次是否變成「已送出」或滿 7 天被清除）
+    setInterval(refreshReminders, 30000);
+
+    // 若已登入過，自動解鎖
+    (async () => {
+      if (currentPin && await verifyPin(currentPin)) {
+        lockScreen.classList.add('hidden');
+        await refreshReminders();
+      }
+    })();
+  </script>
+</body>
+</html>
