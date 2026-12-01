@@ -11,14 +11,13 @@ app.use(express.static(path.join(__dirname, 'public')));
 const PORT = process.env.PORT || 3000;
 const APP_PIN = (process.env.APP_PIN || '1234').trim();
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
-const PREFERRED_MODEL = (process.env.GEMINI_MODEL || '').trim();
 const LINE_CHANNEL_ACCESS_TOKEN = (process.env.LINE_CHANNEL_ACCESS_TOKEN || '').trim();
 const LINE_USER_ID = (process.env.LINE_USER_ID || '').trim();
 
 const DATA_FILE = path.join(__dirname, 'reminders.json');
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
-let cachedModelList = null;
+let cachedTextModels = null;
 
 function loadReminders() {
   try {
@@ -77,8 +76,28 @@ app.get('/api/reminders', requirePin, (req, res) => {
   res.json({ reminders: cleaned });
 });
 
-async function getCandidateModels() {
-  if (cachedModelList && cachedModelList.length > 0) return cachedModelList;
+// 只保留適合文字解析的模型，排除圖片、語音、機器人、研究與新用戶停用模型
+function isTextChatModel(name) {
+  const blockedKeywords = [
+    '2.5-flash',
+    'image',
+    'tts',
+    'robotics',
+    'computer-use',
+    'deep-research',
+    'lyria',
+    'nano-banana',
+    'antigravity',
+    'embedding',
+    'imagen',
+    'veo',
+    'transcribe'
+  ];
+  return !blockedKeywords.some((kw) => name.includes(kw));
+}
+
+async function getTextCandidateModels() {
+  if (cachedTextModels && cachedTextModels.length > 0) return cachedTextModels;
 
   const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(GEMINI_API_KEY)}`;
   const res = await fetch(listUrl);
@@ -92,32 +111,18 @@ async function getCandidateModels() {
 
   const supported = models
     .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-    .map((m) => String(m.name || '').replace(/^models\//, ''));
-
-  const filtered = supported.filter(
-    (name) =>
-      name !== 'gemini-2.5-flash' &&
-      !name.includes('embedding') &&
-      !name.includes('imagen') &&
-      !name.includes('veo') &&
-      !name.includes('tts') &&
-      !name.includes('robotics') &&
-      !name.includes('computer-use') &&
-      !name.includes('deep-research') &&
-      !name.includes('lyria')
-  );
+    .map((m) => String(m.name || '').replace(/^models\//, ''))
+    .filter(isTextChatModel);
 
   const prioritized = [
-    ...(PREFERRED_MODEL ? [PREFERRED_MODEL] : []),
-    ...filtered.filter((n) => n.includes('3.') && n.includes('flash') && !n.includes('lite')),
-    ...filtered.filter((n) => n.includes('3.') && n.includes('flash')),
-    ...filtered.filter((n) => n.includes('flash') && !n.includes('lite')),
-    ...filtered.filter((n) => n.includes('flash')),
-    ...filtered
+    ...supported.filter((n) => n.includes('flash') && !n.includes('lite')),
+    ...supported.filter((n) => n.includes('flash')),
+    ...supported
   ];
 
-  cachedModelList = [...new Set(prioritized)];
-  return cachedModelList.length > 0 ? cachedModelList : ['gemini-3.1-flash-lite-preview'];
+  // 最多取前 3 個純文字模型，避免頻繁呼叫觸發 429 限流
+  cachedTextModels = [...new Set(prioritized)].slice(0, 3);
+  return cachedTextModels;
 }
 
 function safeParseJsonObject(rawText) {
@@ -138,8 +143,58 @@ function safeParseJsonObject(rawText) {
   }
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function formatTaiwanTime(dateObj) {
+  const formatter = new Intl.DateTimeFormat('zh-TW', {
+    timeZone: 'Asia/Taipei',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+  return formatter.format(dateObj);
+}
+
+// 當 Gemini 遇到 429 額度限制時的本機時間保底解析
+function fallbackParseReminder(userText, nowIso) {
+  const baseDate = new Date(nowIso || Date.now());
+  const validBase = Number.isNaN(baseDate.getTime()) ? new Date() : baseDate;
+
+  let target = null;
+  const secMatch = userText.match(/(\d+)\s*秒後/);
+  const minMatch = userText.match(/(\d+)\s*(?:分鐘|分)後/);
+  const hrMatch = userText.match(/(\d+)\s*(?:小時|個小時)後/);
+
+  if (secMatch) {
+    target = new Date(validBase.getTime() + Number(secMatch[1]) * 1000);
+  } else if (minMatch) {
+    target = new Date(validBase.getTime() + Number(minMatch[1]) * 60 * 1000);
+  } else if (hrMatch) {
+    target = new Date(validBase.getTime() + Number(hrMatch[1]) * 60 * 60 * 1000);
+  }
+
+  if (!target) {
+    return null;
+  }
+
+  const cleanedTitle = userText
+    .replace(/(\d+)\s*(?:秒|分鐘|分|小時|個小時)後/g, '')
+    .replace(/提醒我(?:要)?/g, '')
+    .replace(/提醒/g, '')
+    .trim() || userText;
+
+  const humanReadableTime = formatTaiwanTime(target);
+
+  return {
+    understood: true,
+    title: cleanedTitle,
+    recipient: '自己',
+    scheduledAtIso: target.toISOString(),
+    humanReadableTime,
+    replyMessage: `我幫你整理好了（目前 AI 免費額度較滿，已先幫你算好時間）：\n• 時間：${humanReadableTime}\n• 對象：自己\n• 內容：${cleanedTitle}\n\n請問這樣沒問題嗎？按「確認建立」我就幫你排程！`
+  };
 }
 
 async function callGeminiWithModel(modelName, prompt) {
@@ -200,28 +255,26 @@ async function parseReminderWithGemini(userText, nowIso, timeZone) {
 4. 若 understood 為 true，replyMessage 請清楚列出「時間、對象、內容」，並詢問是否確認建立提醒。
 `;
 
-  const candidates = await getCandidateModels();
+  const candidates = await getTextCandidateModels();
   let lastError = null;
 
   for (const modelName of candidates) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const parsed = await callGeminiWithModel(modelName, prompt);
-        // 把成功的模型移到最前面，下次優先使用
-        cachedModelList = [modelName, ...candidates.filter((m) => m !== modelName)];
-        console.log('成功使用 Gemini 模型:', modelName);
-        return parsed;
-      } catch (err) {
-        console.warn(`[${modelName} 第 ${attempt} 次嘗試失敗]:`, err.message);
-        lastError = err;
-        if (attempt < 2) {
-          await sleep(800);
-        }
-      }
+    try {
+      const parsed = await callGeminiWithModel(modelName, prompt);
+      cachedTextModels = [modelName, ...candidates.filter((m) => m !== modelName)];
+      return parsed;
+    } catch (err) {
+      console.warn(`[${modelName} 呼叫失敗]:`, err.message);
+      lastError = err;
     }
   }
 
-  throw lastError || new Error('找不到任何可正常回應的 Gemini 模型');
+  const fallback = fallbackParseReminder(userText, nowIso);
+  if (fallback) {
+    return fallback;
+  }
+
+  throw lastError || new Error('找不到任何可正常回應的 Gemini 文字模型');
 }
 
 app.post('/api/chat', requirePin, async (req, res) => {
@@ -286,7 +339,7 @@ app.post('/api/chat', requirePin, async (req, res) => {
     console.error('解析提醒時發生錯誤:', err);
     return res.status(500).json({
       type: 'error',
-      reply: '連線 AI 時發生一點狀況，請稍後再試一次。'
+      reply: '目前 AI 免費額度暫時已達上限，請稍等一分鐘後再試一次。'
     });
   }
 });
