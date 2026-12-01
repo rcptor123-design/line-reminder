@@ -279,3 +279,73 @@ app.post('/api/reminders', requirePin, (req, res) => {
 
   items.push(newReminder);
   saveReminders(items);
+
+  res.json({
+    ok: true,
+    reminder: newReminder,
+    reply: `已為你建立提醒：「${newReminder.title}」（${newReminder.humanReadableTime}）。時間一到會自動傳送到你的 LINE！`
+  });
+});
+
+async function sendLinePushMessage(reminder) {
+  if (!LINE_CHANNEL_ACCESS_TOKEN || !LINE_USER_ID) {
+    throw new Error('尚未設定 LINE_CHANNEL_ACCESS_TOKEN 或 LINE_USER_ID');
+  }
+
+  const text = `⏰ 提醒通知\n\n事項：${reminder.title}\n時間：${reminder.humanReadableTime}`;
+
+  const response = await fetch('https://api.line.me/v2/bot/message/push', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}`
+    },
+    body: JSON.stringify({
+      to: LINE_USER_ID,
+      messages: [
+        {
+          type: 'text',
+          text
+        }
+      ]
+    })
+  });
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`LINE 推播失敗 (${response.status}): ${body}`);
+  }
+}
+
+cron.schedule('* * * * *', async () => {
+  let items = loadReminders();
+  items = cleanupExpiredSentReminders(items);
+
+  const now = Date.now();
+  let changed = false;
+
+  for (const item of items) {
+    if (item.status === 'pending') {
+      const targetMs = new Date(item.scheduledAt).getTime();
+      if (!Number.isNaN(targetMs) && targetMs <= now) {
+        try {
+          await sendLinePushMessage(item);
+          item.status = 'sent';
+          item.sentAt = Date.now();
+          changed = true;
+          console.log(`[已送出] ${item.title} (${item.id})`);
+        } catch (err) {
+          console.error(`[發送失敗] ${item.id}:`, err.message);
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    saveReminders(items);
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`LINE 自動提醒小工具已啟動：http://localhost:${PORT}`);
+});
