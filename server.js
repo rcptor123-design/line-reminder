@@ -77,7 +77,6 @@ app.get('/api/reminders', requirePin, (req, res) => {
   res.json({ reminders: cleaned });
 });
 
-// 取得所有支援 generateContent 的模型，並把新版排在最前面
 async function getCandidateModels() {
   if (workingModelName) return [workingModelName];
 
@@ -95,26 +94,23 @@ async function getCandidateModels() {
     .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
     .map((m) => String(m.name || '').replace(/^models\//, ''));
 
-  console.log('此金鑰支援 generateContent 的模型清單:', supported.join(', '));
-
-  // 排除新用戶已停用的 2.5-flash，並優先嘗試清單中較新的 flash / gemini 模型
   const filtered = supported.filter(
     (name) =>
       name !== 'gemini-2.5-flash' &&
       !name.includes('embedding') &&
       !name.includes('imagen') &&
-      !name.includes('veo')
+      !name.includes('veo') &&
+      !name.includes('tts')
   );
 
-  // 將名字含 3. 或 flash 的排前面
   const prioritized = [
+    ...filtered.filter((n) => n.includes('3.1') && n.includes('flash')),
     ...filtered.filter((n) => n.includes('3.') && n.includes('flash')),
     ...filtered.filter((n) => n.includes('3') && n.includes('flash')),
     ...filtered.filter((n) => n.includes('flash')),
     ...filtered
   ];
 
-  // 去除重複
   const uniqueList = [...new Set(prioritized)];
   if (uniqueList.length === 0 && PREFERRED_MODEL) {
     return [PREFERRED_MODEL];
@@ -122,29 +118,56 @@ async function getCandidateModels() {
   return uniqueList;
 }
 
+// 安全擷取並解析 JSON（避免模型多包了說明文字或 markdown 框）
+function safeParseJsonObject(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
+
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error(`無法解析模型回傳內容: ${cleaned.slice(0, 200)}`);
+  }
+}
+
 async function callGeminiWithModel(modelName, prompt) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json'
-      }
-    })
-  });
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: 'application/json'
+        }
+      })
+    });
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`模型 ${modelName} 呼叫失敗 (${response.status}): ${errText}`);
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`模型 ${modelName} 呼叫失敗 (${response.status}): ${errText}`);
+    }
+
+    const data = await response.json();
+    const textOut = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    return safeParseJsonObject(textOut);
+  } finally {
+    clearTimeout(timer);
   }
-
-  const data = await response.json();
-  const textOut = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  return JSON.parse(textOut);
 }
 
 async function parseReminderWithGemini(userText, nowIso, timeZone) {
