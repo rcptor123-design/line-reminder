@@ -18,7 +18,7 @@ const LINE_USER_ID = (process.env.LINE_USER_ID || '').trim();
 const DATA_FILE = path.join(__dirname, 'reminders.json');
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
-let workingModelName = null;
+let cachedModelList = null;
 
 function loadReminders() {
   try {
@@ -78,7 +78,7 @@ app.get('/api/reminders', requirePin, (req, res) => {
 });
 
 async function getCandidateModels() {
-  if (workingModelName) return [workingModelName];
+  if (cachedModelList && cachedModelList.length > 0) return cachedModelList;
 
   const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(GEMINI_API_KEY)}`;
   const res = await fetch(listUrl);
@@ -100,25 +100,26 @@ async function getCandidateModels() {
       !name.includes('embedding') &&
       !name.includes('imagen') &&
       !name.includes('veo') &&
-      !name.includes('tts')
+      !name.includes('tts') &&
+      !name.includes('robotics') &&
+      !name.includes('computer-use') &&
+      !name.includes('deep-research') &&
+      !name.includes('lyria')
   );
 
   const prioritized = [
-    ...filtered.filter((n) => n.includes('3.1') && n.includes('flash')),
+    ...(PREFERRED_MODEL ? [PREFERRED_MODEL] : []),
+    ...filtered.filter((n) => n.includes('3.') && n.includes('flash') && !n.includes('lite')),
     ...filtered.filter((n) => n.includes('3.') && n.includes('flash')),
-    ...filtered.filter((n) => n.includes('3') && n.includes('flash')),
+    ...filtered.filter((n) => n.includes('flash') && !n.includes('lite')),
     ...filtered.filter((n) => n.includes('flash')),
     ...filtered
   ];
 
-  const uniqueList = [...new Set(prioritized)];
-  if (uniqueList.length === 0 && PREFERRED_MODEL) {
-    return [PREFERRED_MODEL];
-  }
-  return uniqueList;
+  cachedModelList = [...new Set(prioritized)];
+  return cachedModelList.length > 0 ? cachedModelList : ['gemini-3.1-flash-lite-preview'];
 }
 
-// 安全擷取並解析 JSON（避免模型多包了說明文字或 markdown 框）
 function safeParseJsonObject(rawText) {
   const cleaned = String(rawText || '')
     .replace(/```json\s*/gi, '')
@@ -137,9 +138,13 @@ function safeParseJsonObject(rawText) {
   }
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function callGeminiWithModel(modelName, prompt) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), 15000);
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
 
@@ -199,16 +204,20 @@ async function parseReminderWithGemini(userText, nowIso, timeZone) {
   let lastError = null;
 
   for (const modelName of candidates) {
-    try {
-      const parsed = await callGeminiWithModel(modelName, prompt);
-      if (workingModelName !== modelName) {
-        workingModelName = modelName;
-        console.log('成功鎖定可用 Gemini 模型:', workingModelName);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const parsed = await callGeminiWithModel(modelName, prompt);
+        // 把成功的模型移到最前面，下次優先使用
+        cachedModelList = [modelName, ...candidates.filter((m) => m !== modelName)];
+        console.log('成功使用 Gemini 模型:', modelName);
+        return parsed;
+      } catch (err) {
+        console.warn(`[${modelName} 第 ${attempt} 次嘗試失敗]:`, err.message);
+        lastError = err;
+        if (attempt < 2) {
+          await sleep(800);
+        }
       }
-      return parsed;
-    } catch (err) {
-      console.warn(err.message);
-      lastError = err;
     }
   }
 
