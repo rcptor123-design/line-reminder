@@ -18,7 +18,7 @@ const LINE_USER_ID = (process.env.LINE_USER_ID || '').trim();
 const DATA_FILE = path.join(__dirname, 'reminders.json');
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
-let cachedModelName = null;
+let workingModelName = null;
 
 function loadReminders() {
   try {
@@ -77,9 +77,9 @@ app.get('/api/reminders', requirePin, (req, res) => {
   res.json({ reminders: cleaned });
 });
 
-// 自動查詢目前金鑰可用的 Gemini 文字生成模型
-async function resolveAvailableModel() {
-  if (cachedModelName) return cachedModelName;
+// 取得所有支援 generateContent 的模型，並把新版排在最前面
+async function getCandidateModels() {
+  if (workingModelName) return [workingModelName];
 
   const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(GEMINI_API_KEY)}`;
   const res = await fetch(listUrl);
@@ -95,35 +95,59 @@ async function resolveAvailableModel() {
     .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
     .map((m) => String(m.name || '').replace(/^models\//, ''));
 
-  const candidates = [
-    PREFERRED_MODEL,
-    'gemini-3.0-flash',
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
-    'gemini-1.5-flash'
-  ].filter(Boolean);
+  console.log('此金鑰支援 generateContent 的模型清單:', supported.join(', '));
 
-  for (const c of candidates) {
-    if (supported.includes(c)) {
-      cachedModelName = c;
-      console.log('已自動選用 Gemini 模型:', cachedModelName);
-      return cachedModelName;
-    }
+  // 排除新用戶已停用的 2.5-flash，並優先嘗試清單中較新的 flash / gemini 模型
+  const filtered = supported.filter(
+    (name) =>
+      name !== 'gemini-2.5-flash' &&
+      !name.includes('embedding') &&
+      !name.includes('imagen') &&
+      !name.includes('veo')
+  );
+
+  // 將名字含 3. 或 flash 的排前面
+  const prioritized = [
+    ...filtered.filter((n) => n.includes('3.') && n.includes('flash')),
+    ...filtered.filter((n) => n.includes('3') && n.includes('flash')),
+    ...filtered.filter((n) => n.includes('flash')),
+    ...filtered
+  ];
+
+  // 去除重複
+  const uniqueList = [...new Set(prioritized)];
+  if (uniqueList.length === 0 && PREFERRED_MODEL) {
+    return [PREFERRED_MODEL];
+  }
+  return uniqueList;
+}
+
+async function callGeminiWithModel(modelName, prompt) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: 'application/json'
+      }
+    })
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`模型 ${modelName} 呼叫失敗 (${response.status}): ${errText}`);
   }
 
-  const fallbackFlash = supported.find((name) => name.includes('flash')) || supported[0];
-  if (!fallbackFlash) {
-    throw new Error('這把 Google AI 金鑰目前沒有可用的文字生成模型');
-  }
-
-  cachedModelName = fallbackFlash;
-  console.log('已自動選用備援模型:', cachedModelName);
-  return cachedModelName;
+  const data = await response.json();
+  const textOut = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  return JSON.parse(textOut);
 }
 
 async function parseReminderWithGemini(userText, nowIso, timeZone) {
-  const modelName = await resolveAvailableModel();
-
   const prompt = `
 你是一個貼心、精準的繁體中文提醒小幫手。
 目前時間（ISO）：${nowIso}
@@ -143,33 +167,29 @@ async function parseReminderWithGemini(userText, nowIso, timeZone) {
 
 規則：
 1. 若使用者說「下週三早上十點提醒我去繳信用卡卡費」，請依目前時間精準推算下週三的 10:00。
-2. 若使用者說「一個小時後提醒我去拿包裹」或「2 分鐘後提醒我去拿衣服」，請依目前時間加上對應秒數或分鐘數。
+2. 若使用者說「一個小時後提醒我去拿包裹」或「2 分鐘後提醒我去拿衣服」，請依目前時間加上對應時間。
 3. 若缺少明確時間或內容，understood 設為 false，並在 replyMessage 用溫和、簡潔的繁體中文請對方補充。
 4. 若 understood 為 true，replyMessage 請清楚列出「時間、對象、內容」，並詢問是否確認建立提醒。
 `;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+  const candidates = await getCandidateModels();
+  let lastError = null;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json'
+  for (const modelName of candidates) {
+    try {
+      const parsed = await callGeminiWithModel(modelName, prompt);
+      if (workingModelName !== modelName) {
+        workingModelName = modelName;
+        console.log('成功鎖定可用 Gemini 模型:', workingModelName);
       }
-    })
-  });
-
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`Gemini API 錯誤 (${response.status}): ${errText}`);
+      return parsed;
+    } catch (err) {
+      console.warn(err.message);
+      lastError = err;
+    }
   }
 
-  const data = await response.json();
-  const textOut = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  return JSON.parse(textOut);
+  throw lastError || new Error('找不到任何可正常回應的 Gemini 模型');
 }
 
 app.post('/api/chat', requirePin, async (req, res) => {
@@ -259,73 +279,3 @@ app.post('/api/reminders', requirePin, (req, res) => {
 
   items.push(newReminder);
   saveReminders(items);
-
-  res.json({
-    ok: true,
-    reminder: newReminder,
-    reply: `已為你建立提醒：「${newReminder.title}」（${newReminder.humanReadableTime}）。時間一到會自動傳送到你的 LINE！`
-  });
-});
-
-async function sendLinePushMessage(reminder) {
-  if (!LINE_CHANNEL_ACCESS_TOKEN || !LINE_USER_ID) {
-    throw new Error('尚未設定 LINE_CHANNEL_ACCESS_TOKEN 或 LINE_USER_ID');
-  }
-
-  const text = `⏰ 提醒通知\n\n事項：${reminder.title}\n時間：${reminder.humanReadableTime}`;
-
-  const response = await fetch('https://api.line.me/v2/bot/message/push', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}`
-    },
-    body: JSON.stringify({
-      to: LINE_USER_ID,
-      messages: [
-        {
-          type: 'text',
-          text
-        }
-      ]
-    })
-  });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`LINE 推播失敗 (${response.status}): ${body}`);
-  }
-}
-
-cron.schedule('* * * * *', async () => {
-  let items = loadReminders();
-  items = cleanupExpiredSentReminders(items);
-
-  const now = Date.now();
-  let changed = false;
-
-  for (const item of items) {
-    if (item.status === 'pending') {
-      const targetMs = new Date(item.scheduledAt).getTime();
-      if (!Number.isNaN(targetMs) && targetMs <= now) {
-        try {
-          await sendLinePushMessage(item);
-          item.status = 'sent';
-          item.sentAt = Date.now();
-          changed = true;
-          console.log(`[已送出] ${item.title} (${item.id})`);
-        } catch (err) {
-          console.error(`[發送失敗] ${item.id}:`, err.message);
-        }
-      }
-    }
-  }
-
-  if (changed) {
-    saveReminders(items);
-  }
-});
-
-app.listen(PORT, () => {
-  console.log(`LINE 自動提醒小工具已啟動：http://localhost:${PORT}`);
-});
